@@ -1,0 +1,37 @@
+# Nexss Ecosystem
+# Copyright 2018-Present Marcin Polak and Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Install Task: go install github.com/go-task/task/v3/cmd/task@latest
+version: '3'
+
+vars:
+  BASE:
+    sh: git merge-base HEAD origin/main 2>/dev/null || echo HEAD
+  PKG: '{{.CLI_ARGS | default "./..."}}'
+  GOTEST: '{{.GOTEST | default "go test"}}'
+
+tasks:
+  default: { cmds: [task --list --sort none], silent: true }
+  build: { desc: "go build [./...]", cmds: ['go build {{.PKG}}'] }
+  tidy: { desc: "go mod tidy", cmds: [go mod tidy] }
+  tidy:check: { desc: "go mod tidy -diff", cmds: [go mod tidy -diff] }
+  clean: { desc: "rm -f coverage.out", cmds: [rm -f coverage.out] }
+
+  test: { desc: "{{.GOTEST}} -short [./...]", cmds: ['{{.GOTEST}} -short {{.PKG}}'] }
+  test:nocache: { desc: "{{.GOTEST}} -count=1 [./...]", cmds: ['{{.GOTEST}} -count=1 {{.PKG}}'] }
+  test:race: { desc: "{{.GOTEST}} -race -short [./...]", cmds: ['{{.GOTEST}} -race -short {{.PKG}}'] }
+  test:race:nocache: { desc: "{{.GOTEST}} -race -count=1 [./...]", cmds: ['{{.GOTEST}} -race -count=1 {{.PKG}}'] }
+  test:cover: { desc: "{{.GOTEST}} -coverprofile=coverage.out [./...]", cmds: ['{{.GOTEST}} -coverprofile=coverage.out -short {{.PKG}}', go tool cover -func=coverage.out] }
+  bench: { desc: "go test -run='^$' -bench=. -benchmem [./...]", cmds: ["go test -run='^$' -bench=. -benchmem {{.PKG}}"] }
+
+  fmt: { desc: "golangci-lint fmt", cmds: [golangci-lint fmt] }
+  fmt:check: { desc: 'test -z "$(gofmt -l $(find . -type f -name "*.go" -not -path "./vendor/*"))"', cmds: ['test -z "$(gofmt -l $(find . -type f -name "*.go" -not -path "./vendor/*"))"'] }
+  lint: { desc: "golangci-lint run", cmds: [golangci-lint run] }
+  lint:new: { desc: 'golangci-lint run --new-from-rev="BASE"', cmds: ['golangci-lint run --new-from-rev="{{.BASE}}"'] }
+  lint:fix: { desc: 'golangci-lint run --fix --new-from-rev="BASE"', cmds: ['golangci-lint run --fix --new-from-rev="{{.BASE}}"'] }
+  vet: { desc: "go vet [./...]", cmds: ['go vet {{.PKG}}'] }
+  vuln: { desc: "govulncheck -show=version [./...]", cmds: ['govulncheck -show=version {{.PKG}}'] }
+
+  pre-commit: { desc: "[lint:new, test]", deps: [lint:new, test] }
+  pre-push: { desc: "[lint, test:race]", deps: [lint, test:race] }
+  ci: { desc: "[fmt:check, build, vet, lint, test:race:nocache] (parallel + failfast)", deps: [fmt:check, build, vet, lint, test:race:nocache], output: prefixed }

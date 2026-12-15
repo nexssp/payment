@@ -1,0 +1,85 @@
+@description "Provider-neutral checkout and subscription workflow entrypoints"
+
+@schema PaymentsCheckoutLineItem {
+  price_id string
+  name string
+  description string
+  currency string
+  unit_amount_minor int64
+  quantity! int64
+  recurring_interval string
+  interval_count int64
+}
+
+@schema PaymentsPaymentIntentOptions {
+  description string
+  metadata map[string]string
+}
+
+@schema PaymentsSubscriptionOptions {
+  metadata map[string]string
+  trial_period_days int64
+}
+
+@schema PaymentsCheckoutRequest {
+  mode! string `validate:"oneof=payment subscription"`
+  success_url! string
+  cancel_url! string
+  line_items! []PaymentsCheckoutLineItem `validate:"min=1,max=100,dive,required"`
+  client_reference_id string
+  customer_id string
+  create_customer_if_missing bool
+  payment_method_types []string
+  allow_promotion_codes bool
+  metadata map[string]string
+  payment_intent PaymentsPaymentIntentOptions
+  subscription PaymentsSubscriptionOptions
+  idempotency_key! string
+}
+
+@schema PaymentsCheckoutWithEmailInput {
+  request! PaymentsCheckoutRequest
+  customer_email secret
+}
+
+@schema PaymentsWebhookInput {
+  payload! secret
+  signature! secret
+}
+
+@schema PaymentsCancelInput {
+  id! string
+  cancel_at_period_end! bool
+  idempotency_key! string
+}
+
+@schema PaymentsCheckoutCaptureInput {
+  id! string
+  idempotency_key! string
+}
+
+# Pass an application-constructed request. The host must authenticate the caller,
+# select trusted prices and redirect URLs, and persist order state before checkout.
+@pipeline payments_checkout(request: !PaymentsCheckoutRequest)
+  payments.checkout_create(request: (request))
+@end
+
+# Call only after the buyer has approved a provider checkout that requires capture.
+@pipeline payments_checkout_capture(request: !PaymentsCheckoutCaptureInput)
+  payments.checkout_capture(id: (request.id), idempotency_key: (request.idempotency_key))
+@end
+
+# The signature and payload arrive as typed Secret values and are redacted in traces.
+@pipeline payments_verify_webhook(request: !PaymentsWebhookInput)
+  payments.webhook_verify(payload: (request.payload), signature: (request.signature))
+@end
+
+# The application decides whether cancellation is immediate or at period end.
+# This wrapper only toggles the provider's cancel_at_period_end flag.
+@pipeline payments_cancel_at_period_end(request: !PaymentsCancelInput)
+  payments.subscription_cancel(
+    id: (request.id),
+    cancel_at_period_end: (request.cancel_at_period_end),
+    idempotency_key: (request.idempotency_key)
+  )
+@end
