@@ -35,7 +35,8 @@ func (p *Provider) VerifyWebhook(payload []byte, signature string) (payments.Eve
 		return payments.Event{}, xerr.Validation("payments: Stripe event is missing its ID or object data", payments.ErrInvalidWebhook)
 	}
 	result := payments.Event{
-		Provider: payments.ProviderStripe, ID: event.ID, Type: normalizeEventType(string(event.Type)),
+		Provider: payments.ProviderStripe, ProviderAccountID: event.Account,
+		ID: event.ID, Type: normalizeEventType(string(event.Type)),
 		OriginalType: string(event.Type), LiveMode: event.Livemode,
 		RawData: append([]byte(nil), event.Data.Raw...),
 	}

@@ -85,7 +85,21 @@ func TestPublicStructsUseGoFieldNamesInJSON(t *testing.T) {
 		}
 	}
 
-	event, err := json.Marshal(Event{ID: "evt_1", RawData: []byte("sensitive")})
+	checkout, err := json.Marshal(CheckoutSession{ProviderAccountID: "merchant_1", CaptureIDs: []string{"capture_1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checkoutFields map[string]json.RawMessage
+	if err := json.Unmarshal(checkout, &checkoutFields); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ProviderAccountID", "CaptureIDs"} {
+		if _, ok := checkoutFields[name]; !ok {
+			t.Errorf("CheckoutSession JSON is missing Go field %q: %s", name, checkout)
+		}
+	}
+
+	event, err := json.Marshal(Event{ID: "evt_1", ProviderAccountID: "acct_1", RawData: []byte("sensitive")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +109,9 @@ func TestPublicStructsUseGoFieldNamesInJSON(t *testing.T) {
 	}
 	if _, ok := eventFields["ID"]; !ok {
 		t.Errorf("Event JSON is missing Go field ID: %s", event)
+	}
+	if eventFields["ProviderAccountID"] == nil {
+		t.Errorf("Event JSON is missing provider account ID: %s", event)
 	}
 	if _, ok := eventFields["RawData"]; ok {
 		t.Errorf("Event JSON must omit RawData: %s", event)

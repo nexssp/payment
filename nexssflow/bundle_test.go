@@ -40,7 +40,10 @@ func (provider *fakeCheckoutCaptureProvider) CaptureCheckoutSession(_ context.Co
 	provider.sessionID = sessionID
 	provider.idempotencyKey = idempotencyKey
 	provider.called = true
-	return payments.CheckoutSession{ID: sessionID, Status: "complete", PaymentStatus: "paid"}, nil
+	return payments.CheckoutSession{
+		ID: sessionID, ProviderAccountID: "merchant_1", CaptureIDs: []string{"capture_1"},
+		Status: "complete", PaymentStatus: "paid",
+	}, nil
 }
 
 type fakeWebhookProvider struct {
@@ -268,7 +271,7 @@ func TestCheckoutCaptureActionUsesInjectedProvider(t *testing.T) {
 		t.Fatalf("capture provider call = id:%q idempotency:%q called:%v", provider.sessionID, provider.idempotencyKey, provider.called)
 	}
 	response, ok := result.(map[string]any)
-	if !ok || response["id"] != "ORDER123" || response["payment_status"] != "paid" {
+	if !ok || response["id"] != "ORDER123" || response["payment_status"] != "paid" || response["provider_account_id"] != "merchant_1" || !reflect.DeepEqual(response["capture_ids"], []any{"capture_1"}) {
 		t.Fatalf("capture result = %#v", result)
 	}
 	_, err = action.InvokeAny(context.Background(), capture, map[string]any{"id": "ORDER123"})
@@ -412,9 +415,12 @@ func TestActionResultsUseSnakeCaseAndOmitRawWebhookData(t *testing.T) {
 		t.Fatalf("price result naming or metadata changed: %#v", price)
 	}
 
-	event := externalPayload(payments.Event{ID: "evt_1", ObjectID: "cs_1", RawData: []byte("private")})
+	event := externalPayload(payments.Event{ID: "evt_1", ProviderAccountID: "acct_1", ObjectID: "cs_1", RawData: []byte("private")})
 	if event["id"] != "evt_1" || event["object_id"] != "cs_1" {
 		t.Fatalf("external event fields = %#v", event)
+	}
+	if event["provider_account_id"] != "acct_1" {
+		t.Fatalf("external provider account ID = %#v", event["provider_account_id"])
 	}
 	if _, ok := event["raw_data"]; ok {
 		t.Fatalf("event result exposed raw_data: %#v", event)

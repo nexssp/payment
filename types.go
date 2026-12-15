@@ -123,6 +123,8 @@ type SubscriptionOptions struct {
 	TrialPeriodDays int64
 }
 
+// CheckoutSession contains normalized provider session details. ProviderAccountID
+// and CaptureIDs are populated when the provider returns those identifiers.
 type CheckoutSession struct {
 	ID                string
 	URL               string
@@ -136,6 +138,8 @@ type CheckoutSession struct {
 	ClientReferenceID string
 	Metadata          map[string]string
 	ExpiresAt         time.Time
+	ProviderAccountID string
+	CaptureIDs        []string
 }
 
 type Subscription struct {
@@ -235,36 +239,39 @@ type Discount struct {
 // Event is the provider-neutral webhook envelope. Type is normalized when
 // possible; OriginalType preserves the provider's exact event name. RawData
 // contains the verified object payload and is omitted from JSON to reduce
-// accidental exposure of personal or payment data.
+// accidental exposure of personal or payment data. ProviderAccountID carries
+// the account identified by the verified event envelope when the provider supplies it.
 type Event struct {
-	Provider     string
-	ID           string
-	Type         string
-	OriginalType string
-	CreatedAt    time.Time
-	LiveMode     bool
-	ObjectType   string
-	ObjectID     string
-	CustomerID   string
-	Metadata     map[string]string
-	Checkout     *CheckoutSession
-	Subscription *Subscription
-	RawData      []byte
+	Provider          string
+	ID                string
+	Type              string
+	OriginalType      string
+	CreatedAt         time.Time
+	LiveMode          bool
+	ObjectType        string
+	ObjectID          string
+	CustomerID        string
+	Metadata          map[string]string
+	Checkout          *CheckoutSession
+	Subscription      *Subscription
+	RawData           []byte
+	ProviderAccountID string
 }
 
 type eventJSON struct {
-	Provider     string
-	ID           string
-	Type         string
-	OriginalType string
-	CreatedAt    time.Time
-	LiveMode     bool
-	ObjectType   string
-	ObjectID     string
-	CustomerID   string
-	Metadata     map[string]string
-	Checkout     *CheckoutSession
-	Subscription *Subscription
+	Provider          string
+	ID                string
+	Type              string
+	OriginalType      string
+	CreatedAt         time.Time
+	LiveMode          bool
+	ObjectType        string
+	ObjectID          string
+	CustomerID        string
+	Metadata          map[string]string
+	Checkout          *CheckoutSession
+	Subscription      *Subscription
+	ProviderAccountID string
 }
 
 func (event Event) MarshalJSON() ([]byte, error) {
@@ -274,6 +281,7 @@ func (event Event) MarshalJSON() ([]byte, error) {
 		LiveMode: event.LiveMode, ObjectType: event.ObjectType, ObjectID: event.ObjectID,
 		CustomerID: event.CustomerID, Metadata: event.Metadata,
 		Checkout: event.Checkout, Subscription: event.Subscription,
+		ProviderAccountID: event.ProviderAccountID,
 	})
 }
 

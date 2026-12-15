@@ -121,12 +121,16 @@ type paypalLink struct {
 
 type purchaseUnitResponse struct {
 	CustomID string `json:"custom_id"`
+	Payee    struct {
+		MerchantID string `json:"merchant_id"`
+	} `json:"payee"`
 	Payments struct {
 		Captures []captureResponse `json:"captures"`
 	} `json:"payments"`
 }
 
 type captureResponse struct {
+	ID     string      `json:"id"`
 	Status string      `json:"status"`
 	Amount paypalMoney `json:"amount"`
 }
@@ -221,8 +225,15 @@ func (provider *Provider) CreateCheckoutSession(ctx context.Context, request pay
 	if approvalURL == "" {
 		return payments.CheckoutSession{}, xerr.Internal("payments: PayPal order has no payer approval link")
 	}
+	if len(order.PurchaseUnits) > 1 {
+		return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned an unexpected number of purchase units")
+	}
+	providerAccountID := ""
+	if len(order.PurchaseUnits) == 1 {
+		providerAccountID = order.PurchaseUnits[0].Payee.MerchantID
+	}
 	return payments.CheckoutSession{
-		ID: order.ID, URL: approvalURL, Mode: payments.CheckoutModePayment,
+		ID: order.ID, ProviderAccountID: providerAccountID, URL: approvalURL, Mode: payments.CheckoutModePayment,
 		Status: "requires_action", PaymentStatus: "unpaid", Currency: currency,
 		AmountTotalMinor: total, ClientReferenceID: request.ClientReferenceID,
 	}, nil
@@ -247,34 +258,48 @@ func (provider *Provider) CaptureCheckoutSession(ctx context.Context, sessionID,
 	if order.ID != sessionID || order.Status == "" {
 		return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned an incomplete capture result")
 	}
-	result := payments.CheckoutSession{ID: order.ID, Mode: payments.CheckoutModePayment, Status: orderStatus(order.Status)}
-	if len(order.PurchaseUnits) > 0 {
-		result.ClientReferenceID = order.PurchaseUnits[0].CustomID
+	if len(order.PurchaseUnits) != 1 {
+		return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned an unexpected number of purchase units")
 	}
+	unit := order.PurchaseUnits[0]
+	result := payments.CheckoutSession{
+		ID: order.ID, ProviderAccountID: unit.Payee.MerchantID,
+		Mode: payments.CheckoutModePayment, Status: orderStatus(order.Status),
+		ClientReferenceID: unit.CustomID,
+	}
+	seenCaptureIDs := make(map[string]struct{})
 	completedCapture := false
 	pendingCapture := false
-	for _, unit := range order.PurchaseUnits {
-		for _, capture := range unit.Payments.Captures {
-			if capture.Status != "COMPLETED" && capture.Status != "PENDING" {
-				continue
+	for _, capture := range unit.Payments.Captures {
+		if capture.ID != "" {
+			if _, exists := seenCaptureIDs[capture.ID]; exists {
+				return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned a duplicate capture ID")
 			}
-			minor, err := parseAmount(capture.Amount.Value, capture.Amount.CurrencyCode)
-			if err != nil || minor <= 0 {
-				return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned an invalid capture amount")
-			}
-			if result.Currency != "" && result.Currency != capture.Amount.CurrencyCode {
-				return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned captures in multiple currencies")
-			}
-			if minor > math.MaxInt64-result.AmountTotalMinor {
-				return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned an overflowing capture amount")
-			}
-			result.Currency = capture.Amount.CurrencyCode
-			result.AmountTotalMinor += minor
-			if capture.Status == "COMPLETED" {
-				completedCapture = true
-			} else {
-				pendingCapture = true
-			}
+			seenCaptureIDs[capture.ID] = struct{}{}
+			result.CaptureIDs = append(result.CaptureIDs, capture.ID)
+		}
+		if capture.Status != "COMPLETED" && capture.Status != "PENDING" {
+			continue
+		}
+		if capture.ID == "" {
+			return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned a capture without an ID")
+		}
+		minor, err := parseAmount(capture.Amount.Value, capture.Amount.CurrencyCode)
+		if err != nil || minor <= 0 {
+			return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned an invalid capture amount")
+		}
+		if result.Currency != "" && result.Currency != capture.Amount.CurrencyCode {
+			return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned captures in multiple currencies")
+		}
+		if minor > math.MaxInt64-result.AmountTotalMinor {
+			return payments.CheckoutSession{}, xerr.Internal("payments: PayPal returned an overflowing capture amount")
+		}
+		result.Currency = capture.Amount.CurrencyCode
+		result.AmountTotalMinor += minor
+		if capture.Status == "COMPLETED" {
+			completedCapture = true
+		} else {
+			pendingCapture = true
 		}
 	}
 	if order.Status == "COMPLETED" {

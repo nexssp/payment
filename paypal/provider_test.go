@@ -50,6 +50,25 @@ func providerWithCaptureResponse(t *testing.T, captureBody string) *Provider {
 	return provider
 }
 
+func providerWithCreateResponse(t *testing.T, createBody string) *Provider {
+	t.Helper()
+	client := &http.Client{Timeout: time.Second, Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Path {
+		case "/v1/oauth2/token":
+			return response(request, http.StatusOK, `{"access_token":"test-token","expires_in":3600}`, nil), nil
+		case "/v2/checkout/orders":
+			return response(request, http.StatusCreated, createBody, nil), nil
+		default:
+			return nil, errors.New("unexpected request")
+		}
+	})}
+	provider, err := New(Config{ClientID: "client-id", ClientSecret: "client-secret", Sandbox: true, HTTPClient: client})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return provider
+}
+
 func TestCreateCheckoutAndCaptureApprovedOrder(t *testing.T) {
 	tokenCalls := 0
 	createCalls := 0
@@ -88,7 +107,7 @@ func TestCreateCheckoutAndCaptureApprovedOrder(t *testing.T) {
 			if len(payload.PurchaseUnits[0].Items) != 1 || payload.PurchaseUnits[0].Items[0].UnitAmount.Value != "12.34" || payload.PurchaseUnits[0].Items[0].Quantity != "2" {
 				t.Fatalf("purchase items = %#v", payload.PurchaseUnits[0].Items)
 			}
-			return response(request, http.StatusCreated, `{"id":"ORDER123","status":"PAYER_ACTION_REQUIRED","links":[{"rel":"self","href":"https://api-m.sandbox.paypal.com/v2/checkout/orders/ORDER123"},{"rel":"payer-action","href":"https://www.sandbox.paypal.com/checkoutnow?token=ORDER123"}]}`, nil), nil
+			return response(request, http.StatusCreated, `{"id":"ORDER123","status":"PAYER_ACTION_REQUIRED","purchase_units":[{"custom_id":"invoice_123","payee":{"merchant_id":"QYR5Z8XDVJNXQ"}}],"links":[{"rel":"self","href":"https://api-m.sandbox.paypal.com/v2/checkout/orders/ORDER123"},{"rel":"payer-action","href":"https://www.sandbox.paypal.com/checkoutnow?token=ORDER123"}]}`, nil), nil
 		case "/v2/checkout/orders/ORDER123/capture":
 			captureCalls++
 			if request.Header.Get("Authorization") != "Bearer test-access-token" || request.Header.Get("PayPal-Request-Id") != "capture-attempt-1" || request.Header.Get("Prefer") != "return=representation" {
@@ -98,7 +117,7 @@ func TestCreateCheckoutAndCaptureApprovedOrder(t *testing.T) {
 			if err != nil || string(body) != "{}" {
 				t.Fatalf("capture body = %q, error = %v", body, err)
 			}
-			return response(request, http.StatusCreated, `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"custom_id":"invoice_123","payments":{"captures":[{"status":"COMPLETED","amount":{"currency_code":"PLN","value":"24.68"}}]}}]}`, nil), nil
+			return response(request, http.StatusCreated, `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"custom_id":"invoice_123","payee":{"merchant_id":"QYR5Z8XDVJNXQ"},"payments":{"captures":[{"id":"3C679366HH908993F","status":"COMPLETED","amount":{"currency_code":"PLN","value":"24.68"}}]}}]}`, nil), nil
 		default:
 			t.Fatalf("unexpected PayPal request: %s %s", request.Method, request.URL)
 			return nil, errors.New("unexpected request")
@@ -120,7 +139,7 @@ func TestCreateCheckoutAndCaptureApprovedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateCheckoutSession: %v", err)
 	}
-	if checkout.ID != "ORDER123" || checkout.URL != "https://www.sandbox.paypal.com/checkoutnow?token=ORDER123" || checkout.Status != "requires_action" || checkout.PaymentStatus != "unpaid" || checkout.AmountTotalMinor != 2468 || checkout.Currency != "PLN" {
+	if checkout.ID != "ORDER123" || checkout.URL != "https://www.sandbox.paypal.com/checkoutnow?token=ORDER123" || checkout.Status != "requires_action" || checkout.PaymentStatus != "unpaid" || checkout.AmountTotalMinor != 2468 || checkout.Currency != "PLN" || checkout.ProviderAccountID != "QYR5Z8XDVJNXQ" {
 		t.Fatalf("checkout = %+v", checkout)
 	}
 
@@ -128,11 +147,22 @@ func TestCreateCheckoutAndCaptureApprovedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptureCheckoutSession: %v", err)
 	}
-	if captured.ID != checkout.ID || captured.Status != "complete" || captured.PaymentStatus != "paid" || captured.AmountTotalMinor != 2468 || captured.Currency != "PLN" || captured.ClientReferenceID != "invoice_123" {
+	if captured.ID != checkout.ID || captured.Status != "complete" || captured.PaymentStatus != "paid" || captured.AmountTotalMinor != 2468 || captured.Currency != "PLN" || captured.ClientReferenceID != "invoice_123" || captured.ProviderAccountID != "QYR5Z8XDVJNXQ" || !slices.Equal(captured.CaptureIDs, []string{"3C679366HH908993F"}) {
 		t.Fatalf("captured checkout = %+v", captured)
 	}
 	if tokenCalls != 1 || createCalls != 1 || captureCalls != 1 {
 		t.Fatalf("calls: token=%d create=%d capture=%d", tokenCalls, createCalls, captureCalls)
+	}
+}
+
+func TestCreateCheckoutRejectsUnexpectedPurchaseUnitCount(t *testing.T) {
+	provider := providerWithCreateResponse(t, `{"id":"ORDER123","status":"PAYER_ACTION_REQUIRED","purchase_units":[{},{}],"links":[{"rel":"payer-action","href":"https://www.sandbox.paypal.com/checkoutnow?token=ORDER123"}]}`)
+	_, err := provider.CreateCheckoutSession(context.Background(), payments.CheckoutRequest{
+		Mode: payments.CheckoutModePayment, SuccessURL: "https://app.example.test/return", CancelURL: "https://app.example.test/cancel",
+		IdempotencyKey: "checkout-attempt-1", LineItems: []payments.CheckoutLineItem{{Name: "Plan", Currency: "PLN", UnitAmountMinor: 100, Quantity: 1}},
+	})
+	if err == nil {
+		t.Fatal("CreateCheckoutSession accepted multiple purchase units")
 	}
 }
 
@@ -298,10 +328,15 @@ func TestCaptureRejectsCompletedOrdersWithoutValidCaptureEvidence(t *testing.T) 
 		body string
 	}{
 		{name: "no purchase units", body: `{"id":"ORDER123","status":"COMPLETED"}`},
-		{name: "pending capture only", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"status":"PENDING","amount":{"currency_code":"PLN","value":"1.00"}}]}}]}`},
-		{name: "zero completed amount", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"status":"COMPLETED","amount":{"currency_code":"PLN","value":"0.00"}}]}}]}`},
-		{name: "mixed capture currencies", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}},{"status":"COMPLETED","amount":{"currency_code":"USD","value":"1.00"}}]}}]}`},
-		{name: "different returned order ID", body: `{"id":"OTHER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}}]}}]}`},
+		{name: "pending capture only", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"id":"CAPTURE123","status":"PENDING","amount":{"currency_code":"PLN","value":"1.00"}}]}}]}`},
+		{name: "zero completed amount", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"0.00"}}]}}]}`},
+		{name: "mixed capture currencies", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}},{"id":"CAPTURE456","status":"COMPLETED","amount":{"currency_code":"USD","value":"1.00"}}]}}]}`},
+		{name: "different returned order ID", body: `{"id":"OTHER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}}]}}]}`},
+		{name: "completed capture missing ID", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}}]}}]}`},
+		{name: "duplicate capture ID", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}},{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}}]}}]}`},
+		{name: "multiple units with same custom ID", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"custom_id":"invoice_123","payments":{"captures":[{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}}]}},{"custom_id":"invoice_123","payments":{"captures":[{"id":"CAPTURE456","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}}]}}]}`},
+		{name: "multiple units with conflicting custom IDs", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"custom_id":"invoice_123","payments":{"captures":[{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}}]}},{"custom_id":"invoice_456","payments":{"captures":[{"id":"CAPTURE456","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}}]}}]}`},
+		{name: "multiple units with missing custom ID", body: `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"custom_id":"invoice_123","payments":{"captures":[{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}}]},{}]}`},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			provider := providerWithCaptureResponse(t, testCase.body)
@@ -312,8 +347,33 @@ func TestCaptureRejectsCompletedOrdersWithoutValidCaptureEvidence(t *testing.T) 
 	}
 }
 
+func TestCapturePreservesMissingCustomIDAsMissing(t *testing.T) {
+	provider := providerWithCaptureResponse(t, `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"payments":{"captures":[{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}}]}}]}`)
+	captured, err := provider.CaptureCheckoutSession(context.Background(), "ORDER123", "capture-attempt-1")
+	if err != nil {
+		t.Fatalf("CaptureCheckoutSession: %v", err)
+	}
+	if captured.ClientReferenceID != "" {
+		t.Fatalf("missing PayPal custom_id was mapped as %q", captured.ClientReferenceID)
+	}
+}
+
+func TestCaptureIncludesIDsForEveryReturnedCaptureStatus(t *testing.T) {
+	provider := providerWithCaptureResponse(t, `{"id":"ORDER123","status":"COMPLETED","purchase_units":[{"custom_id":"invoice_123","payments":{"captures":[{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"1.00"}},{"id":"CAPTURE456","status":"DECLINED"}]}}]}`)
+	captured, err := provider.CaptureCheckoutSession(context.Background(), "ORDER123", "capture-attempt-1")
+	if err != nil {
+		t.Fatalf("CaptureCheckoutSession: %v", err)
+	}
+	if !slices.Equal(captured.CaptureIDs, []string{"CAPTURE123", "CAPTURE456"}) {
+		t.Fatalf("CaptureIDs = %#v", captured.CaptureIDs)
+	}
+	if captured.AmountTotalMinor != 100 || captured.Currency != "PLN" {
+		t.Fatalf("non-final capture changed amount: %+v", captured)
+	}
+}
+
 func TestCaptureRejectsCompletedCaptureForNonCompletedOrder(t *testing.T) {
-	provider := providerWithCaptureResponse(t, `{"id":"ORDER123","status":"APPROVED","purchase_units":[{"payments":{"captures":[{"status":"COMPLETED","amount":{"currency_code":"PLN","value":"24.68"}}]}}]}`)
+	provider := providerWithCaptureResponse(t, `{"id":"ORDER123","status":"APPROVED","purchase_units":[{"payments":{"captures":[{"id":"CAPTURE123","status":"COMPLETED","amount":{"currency_code":"PLN","value":"24.68"}}]}}]}`)
 	if _, err := provider.CaptureCheckoutSession(context.Background(), "ORDER123", "capture-attempt-1"); err == nil {
 		t.Fatal("CaptureCheckoutSession accepted a completed capture for a non-completed order")
 	}

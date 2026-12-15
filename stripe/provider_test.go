@@ -59,6 +59,7 @@ func TestVerifyWebhookNormalizesCheckoutAndKeepsRawDataOutOfJSON(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	payload, err := json.Marshal(map[string]any{
 		"id": "evt_checkout_test", "object": "event", "api_version": stripego.APIVersion,
+		"account": "acct_connected_test",
 		"created": now.Unix(), "livemode": false,
 		"type": "checkout.session.async_payment_succeeded",
 		"data": map[string]any{"object": map[string]any{
@@ -76,11 +77,14 @@ func TestVerifyWebhookNormalizesCheckoutAndKeepsRawDataOutOfJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyWebhook: %v", err)
 	}
-	if event.ID != "evt_checkout_test" || event.Type != "checkout.async_succeeded" || event.OriginalType != "checkout.session.async_payment_succeeded" {
+	if event.ID != "evt_checkout_test" || event.Type != "checkout.async_succeeded" || event.OriginalType != "checkout.session.async_payment_succeeded" || event.ProviderAccountID != "acct_connected_test" {
 		t.Fatalf("normalized event = %+v", event)
 	}
 	if event.Checkout == nil || event.Checkout.ID != "cs_123" || event.Checkout.AmountTotalMinor != 4599 || event.CustomerID != "cus_1" {
 		t.Fatalf("checkout event = %+v", event)
+	}
+	if event.Checkout.ProviderAccountID != "" {
+		t.Fatalf("Stripe account ID must remain on the event envelope, checkout account ID = %q", event.Checkout.ProviderAccountID)
 	}
 	if len(event.RawData) == 0 {
 		t.Fatal("expected verified raw object data for app-owned reconciliation")
