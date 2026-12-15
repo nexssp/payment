@@ -11,6 +11,9 @@ import (
 
 type WebhookHandlerConfig struct {
 	MaxBodyBytes int64
+	// IsPermanentError can identify application-specific callback errors that
+	// should be rejected with HTTP 400 instead of retried by the provider.
+	IsPermanentError func(error) bool
 }
 
 // NewWebhookHandler verifies the signature against the unmodified request body,
@@ -77,21 +80,41 @@ func NewWebhookHandler(verifier WebhookVerifier, handle EventHandler, config Web
 			return
 		}
 		if event.ID == "" {
-			writeWebhookResponse(w, http.StatusInternalServerError, "webhook event is incomplete")
+			writeWebhookResponse(w, http.StatusBadRequest, "webhook event is incomplete")
 			return
 		}
 		if event.Provider == "" {
 			event.Provider = providerName
 		} else if event.Provider != providerName {
-			writeWebhookResponse(w, http.StatusInternalServerError, "webhook provider mismatch")
+			writeWebhookResponse(w, http.StatusBadRequest, "webhook provider mismatch")
 			return
 		}
 		if err := handle(r.Context(), event); err != nil {
-			writeWebhookResponse(w, http.StatusInternalServerError, "webhook processing failed")
+			status := http.StatusInternalServerError
+			if isPermanentWebhookError(err, config.IsPermanentError) {
+				status = http.StatusBadRequest
+			}
+			writeWebhookResponse(w, status, "webhook processing failed")
 			return
 		}
 		writeWebhookResponse(w, http.StatusOK, "received")
 	}), nil
+}
+
+func isPermanentWebhookError(err error, classifier func(error) bool) bool {
+	if classifier != nil && classifier(err) {
+		return true
+	}
+	var providerErr *ProviderError
+	if errors.As(err, &providerErr) {
+		return false
+	}
+	switch xerr.KindFrom(err) {
+	case xerr.KindBadRequest, xerr.KindValidation:
+		return true
+	default:
+		return false
+	}
 }
 
 func writeWebhookResponse(w http.ResponseWriter, status int, message string) {

@@ -12,6 +12,7 @@ import (
 	stripego "github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
 	"github.com/stripe/stripe-go/v81/coupon"
+	"github.com/stripe/stripe-go/v81/paymentintent"
 	"github.com/stripe/stripe-go/v81/price"
 	"github.com/stripe/stripe-go/v81/subscription"
 )
@@ -36,6 +37,7 @@ type Provider struct {
 	webhookTolerance         time.Duration
 	ignoreAPIVersionMismatch bool
 	sessions                 session.Client
+	paymentIntents           paymentintent.Client
 	subscriptions            subscription.Client
 	prices                   price.Client
 	coupons                  coupon.Client
@@ -49,8 +51,8 @@ func New(config Config) (*Provider, error) {
 	if config.WebhookSecret != "" && (strings.TrimSpace(config.WebhookSecret) != config.WebhookSecret || strings.ContainsAny(config.WebhookSecret, "\r\n\x00")) {
 		return nil, xerr.Validation("payments: Stripe webhook signing secret is invalid", payments.ErrNotConfigured)
 	}
-	if config.WebhookTolerance < 0 || config.WebhookTolerance > maxWebhookTolerance {
-		return nil, xerr.Validation("payments: Stripe webhook tolerance must be between zero and five minutes", payments.ErrInvalidRequest)
+	if err := validateWebhookTolerance(config.WebhookTolerance); err != nil {
+		return nil, err
 	}
 	backend := config.Backend
 	if backend == nil {
@@ -65,6 +67,7 @@ func New(config Config) (*Provider, error) {
 		webhookTolerance:         config.WebhookTolerance,
 		ignoreAPIVersionMismatch: config.IgnoreAPIVersionMismatch,
 		sessions:                 session.Client{B: backend, Key: apiKey},
+		paymentIntents:           paymentintent.Client{B: backend, Key: apiKey},
 		subscriptions:            subscription.Client{B: backend, Key: apiKey},
 		prices:                   price.Client{B: backend, Key: apiKey},
 		coupons:                  coupon.Client{B: backend, Key: apiKey},
@@ -130,9 +133,10 @@ func copyMetadata(source map[string]string) map[string]string {
 }
 
 var (
-	_ payments.CheckoutProvider     = (*Provider)(nil)
-	_ payments.WebhookVerifier      = (*Provider)(nil)
-	_ payments.SubscriptionProvider = (*Provider)(nil)
-	_ payments.PriceProvider        = (*Provider)(nil)
-	_ payments.DiscountProvider     = (*Provider)(nil)
+	_ payments.CheckoutProvider      = (*Provider)(nil)
+	_ payments.WebhookVerifier       = (*Provider)(nil)
+	_ payments.SubscriptionProvider  = (*Provider)(nil)
+	_ payments.PaymentIntentProvider = (*Provider)(nil)
+	_ payments.PriceProvider         = (*Provider)(nil)
+	_ payments.DiscountProvider      = (*Provider)(nil)
 )

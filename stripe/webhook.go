@@ -15,18 +15,21 @@ const SignatureHeader = "Stripe-Signature"
 func (p *Provider) SignatureHeader() string { return SignatureHeader }
 
 func (p *Provider) VerifyWebhook(payload []byte, signature string) (payments.Event, error) {
-	if p.webhookSecret == "" {
+	return verifyWebhook(payload, signature, p.webhookSecret, p.webhookTolerance, p.ignoreAPIVersionMismatch)
+}
+
+func verifyWebhook(payload []byte, signature, secret string, tolerance time.Duration, ignoreAPIVersionMismatch bool) (payments.Event, error) {
+	if secret == "" {
 		return payments.Event{}, xerr.Unavailable("payments: Stripe webhook signing secret is required", payments.ErrNotConfigured)
 	}
 	if len(payload) == 0 || signature == "" {
 		return payments.Event{}, xerr.Validation("payments: webhook payload and signature are required", payments.ErrInvalidWebhook)
 	}
-	tolerance := p.webhookTolerance
 	if tolerance == 0 {
 		tolerance = webhook.DefaultTolerance
 	}
-	event, err := webhook.ConstructEventWithOptions(payload, signature, p.webhookSecret, webhook.ConstructEventOptions{
-		Tolerance: tolerance, IgnoreAPIVersionMismatch: p.ignoreAPIVersionMismatch,
+	event, err := webhook.ConstructEventWithOptions(payload, signature, secret, webhook.ConstructEventOptions{
+		Tolerance: tolerance, IgnoreAPIVersionMismatch: ignoreAPIVersionMismatch,
 	})
 	if err != nil {
 		return payments.Event{}, xerr.Validation("payments: Stripe signature or event payload is invalid", payments.ErrInvalidWebhook)

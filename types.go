@@ -82,6 +82,13 @@ type DiscountProvider interface {
 	CreateDiscount(ctx context.Context, request CreateDiscountRequest) (Discount, error)
 }
 
+// PaymentIntentProvider lists normalized payment intents for administrative or
+// reconciliation workflows without exposing provider confirmation secrets.
+type PaymentIntentProvider interface {
+	Provider
+	ListPaymentIntents(ctx context.Context, request ListPaymentIntentsRequest) (ListPaymentIntentsResult, error)
+}
+
 // CheckoutRequest is the caller-owned quote sent to a provider. Amounts are
 // integer minor units (for example, grosze or cents); the application must
 // derive them from trusted server-side pricing data, never from a browser form.
@@ -146,11 +153,26 @@ type Subscription struct {
 	ID                 string
 	CustomerID         string
 	Status             string
+	CollectionMethod   string
 	CancelAtPeriodEnd  bool
+	HasPendingUpdate   bool
 	CurrentPeriodStart time.Time
 	CurrentPeriodEnd   time.Time
 	Metadata           map[string]string
-	Items              []SubscriptionItem
+	// DiscountIDs are applied provider discount IDs; Stripe returns coupon IDs accepted by updates.
+	// Stripe subscription webhook payloads may omit unexpanded discounts, so use GetSubscription
+	// when a complete list is required.
+	DiscountIDs   []string
+	LatestInvoice *Invoice
+	Items         []SubscriptionItem
+}
+
+// Invoice contains the reconciliation fields commonly needed from a
+// subscription's latest invoice.
+type Invoice struct {
+	ID               string
+	Status           string
+	HostedInvoiceURL string
 }
 
 type SubscriptionItem struct {
@@ -175,13 +197,40 @@ type ListSubscriptionsResult struct {
 	HasMore bool
 }
 
+// PaymentIntent is a provider-neutral payment summary. It intentionally omits
+// client secrets and other confirmation data.
+type PaymentIntent struct {
+	ID                  string
+	CustomerID          string
+	AmountMinor         int64
+	AmountReceivedMinor int64
+	Currency            string
+	Status              string
+	PaymentMethodTypes  []string
+	Description         string
+	InvoiceID           string
+	CreatedAt           time.Time
+	Metadata            map[string]string
+}
+
+type ListPaymentIntentsRequest struct {
+	Limit         int64
+	StartingAfter string
+}
+
+type ListPaymentIntentsResult struct {
+	Data       []PaymentIntent
+	HasMore    bool
+	NextCursor string
+}
+
 type UpdateSubscriptionRequest struct {
 	CancelAtPeriodEnd  *bool
 	Items              []SubscriptionItemChange
 	ProrationBehavior  string
 	PaymentBehavior    string
 	BillingCycleAnchor string
-	DiscountIDs        []string
+	DiscountIDs        []string // Provider discount IDs to apply; Stripe expects coupon IDs.
 	Metadata           map[string]string
 	Expand             []string
 	IdempotencyKey     string

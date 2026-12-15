@@ -67,11 +67,11 @@ if err != nil {
 http.Handle("/webhooks/stripe", handler)
 ```
 
-The handler reads the raw body within a configured bound, verifies the signature before invoking the app-owned callback, and returns a non-2xx response when handling fails so the provider can retry. The callback must durably deduplicate event IDs and reconcile the event against application records before acknowledging. Do not grant access from a browser redirect or merely from a `checkout.session.completed` event; delayed payment methods need their corresponding asynchronous success/failure events.
+For webhook-only deployments that have a signing secret but no API key, construct `stripe.NewWebhookVerifier(stripe.WebhookConfig{WebhookSecret: ...})` and pass that verifier to the same handler. The handler reads the raw body within a configured bound and verifies the signature before invoking the app-owned callback. Callback validation errors classified by `xerr` as bad requests or validation failures return HTTP 400; set `IsPermanentError` to classify an application-specific permanent event error. Other callback errors return HTTP 500 so the provider can retry. The callback must durably deduplicate event IDs and reconcile the event against application records before acknowledging. Do not grant access from a browser redirect or merely from a `checkout.session.completed` event; delayed payment methods need their corresponding asynchronous success/failure events.
 
 ### Provider extension
 
-Implement only the capability interfaces your provider supports: `CheckoutProvider`, `CheckoutCaptureProvider`, `WebhookVerifier`, `SubscriptionProvider`, `PriceProvider`, and `DiscountProvider`. Embed `Provider` for the stable provider name and return provider-neutral models. Register adapters through `payments.NewRegistry` or pass one directly to a host integration. Keep provider-specific raw payloads inside adapters; preserve `Event.OriginalType` and verified `RawData` for app-owned reconciliation. See [provider development](docs/provider-guide.md).
+Implement only the capability interfaces your provider supports: `CheckoutProvider`, `CheckoutCaptureProvider`, `WebhookVerifier`, `SubscriptionProvider`, `PaymentIntentProvider`, `PriceProvider`, and `DiscountProvider`. `PaymentIntentProvider` returns normalized payment summaries without client secrets. Embed `Provider` for the stable provider name and return provider-neutral models. Register adapters through `payments.NewRegistry` or pass one directly to a host integration. Keep provider-specific raw payloads inside adapters; preserve `Event.OriginalType` and verified `RawData` for app-owned reconciliation. See [provider development](docs/provider-guide.md).
 
 ### PayPal one-time checkout
 

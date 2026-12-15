@@ -224,6 +224,57 @@ func TestWebhookHandlerDoesNotAcknowledgeInvalidOrFailedEvents(t *testing.T) {
 	}
 }
 
+func TestWebhookHandlerClassifiesPermanentCallbackErrors(t *testing.T) {
+	verifier := testVerifier{name: "fake", valid: true, configure: true}
+	permanentErr := errors.New("quote does not match")
+	handler, err := NewWebhookHandler(verifier, func(context.Context, Event) error {
+		return permanentErr
+	}, WebhookHandlerConfig{IsPermanentError: func(err error) bool {
+		return errors.Is(err, permanentErr)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"ok":true}`))
+	request.Header.Set("X-Test-Signature", "signed")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("custom permanent callback error status = %d, want 400", response.Code)
+	}
+
+	handler, err = NewWebhookHandler(verifier, func(context.Context, Event) error {
+		return xerr.BadRequest("invalid event")
+	}, WebhookHandlerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request = httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"ok":true}`))
+	request.Header.Set("X-Test-Signature", "signed")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("classified validation callback error status = %d, want 400", response.Code)
+	}
+
+	handler, err = NewWebhookHandler(verifier, func(context.Context, Event) error {
+		return &ProviderError{
+			Provider: ProviderStripe, Operation: "retrieve customer", StatusCode: http.StatusBadRequest,
+			Retryable: true, Kind: xerr.KindBadRequest,
+		}
+	}, WebhookHandlerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request = httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"ok":true}`))
+	request.Header.Set("X-Test-Signature", "signed")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("provider callback error status = %d, want 500 to preserve retries", response.Code)
+	}
+}
+
 func TestWebhookHandlerRequiresStableEventIdentity(t *testing.T) {
 	if _, err := NewWebhookHandler(testVerifier{valid: true, configure: true}, func(context.Context, Event) error {
 		return nil
@@ -247,8 +298,24 @@ func TestWebhookHandlerRequiresStableEventIdentity(t *testing.T) {
 	request.Header.Set("X-Test-Signature", "signed")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusInternalServerError || handled {
-		t.Fatalf("status=%d handled=%v body=%q", response.Code, handled, response.Body.String())
+	if response.Code != http.StatusBadRequest || handled {
+		t.Fatalf("incomplete event status=%d handled=%v body=%q", response.Code, handled, response.Body.String())
+	}
+
+	verifier.event = &Event{Provider: "different-provider", ID: "evt_2"}
+	handler, err = NewWebhookHandler(verifier, func(context.Context, Event) error {
+		handled = true
+		return nil
+	}, WebhookHandlerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request = httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"ok":true}`))
+	request.Header.Set("X-Test-Signature", "signed")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || handled {
+		t.Fatalf("provider mismatch status=%d handled=%v body=%q", response.Code, handled, response.Body.String())
 	}
 }
 
