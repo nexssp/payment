@@ -27,6 +27,10 @@ func NewWebhookHandler(verifier WebhookVerifier, handle EventHandler, config Web
 	if header == "" || strings.ContainsAny(header, " \t\r\n:") || http.CanonicalHeaderKey(header) == "" {
 		return nil, xerr.Validation("payments: provider returned an invalid webhook signature header name")
 	}
+	providerName := verifier.Name()
+	if strings.TrimSpace(providerName) == "" {
+		return nil, xerr.Validation("payments: webhook verifier provider name is required")
+	}
 	maxBodyBytes := config.MaxBodyBytes
 	if maxBodyBytes == 0 {
 		maxBodyBytes = DefaultWebhookMaxBodyBytes
@@ -72,9 +76,13 @@ func NewWebhookHandler(verifier WebhookVerifier, handle EventHandler, config Web
 			}
 			return
 		}
+		if event.ID == "" {
+			writeWebhookResponse(w, http.StatusInternalServerError, "webhook event is incomplete")
+			return
+		}
 		if event.Provider == "" {
-			event.Provider = verifier.Name()
-		} else if event.Provider != verifier.Name() {
+			event.Provider = providerName
+		} else if event.Provider != providerName {
 			writeWebhookResponse(w, http.StatusInternalServerError, "webhook provider mismatch")
 			return
 		}

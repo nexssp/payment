@@ -29,6 +29,7 @@ type testVerifier struct {
 	name      string
 	valid     bool
 	configure bool
+	event     *Event
 }
 
 func (v testVerifier) Name() string            { return v.name }
@@ -39,6 +40,9 @@ func (v testVerifier) VerifyWebhook(payload []byte, signature string) (Event, er
 	}
 	if !v.valid || signature != "signed" || string(payload) != `{"ok":true}` {
 		return Event{}, ErrInvalidWebhook
+	}
+	if v.event != nil {
+		return *v.event, nil
 	}
 	return Event{ID: "evt_1", Type: "payment.succeeded"}, nil
 }
@@ -217,6 +221,34 @@ func TestWebhookHandlerDoesNotAcknowledgeInvalidOrFailedEvents(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("failed reconciliation status = %d, want 500", response.Code)
+	}
+}
+
+func TestWebhookHandlerRequiresStableEventIdentity(t *testing.T) {
+	if _, err := NewWebhookHandler(testVerifier{valid: true, configure: true}, func(context.Context, Event) error {
+		return nil
+	}, WebhookHandlerConfig{}); err == nil {
+		t.Fatal("NewWebhookHandler accepted a verifier without a provider name")
+	}
+
+	verifier := testVerifier{
+		name: "fake", valid: true, configure: true,
+		event: &Event{Type: "payment.succeeded"},
+	}
+	handled := false
+	handler, err := NewWebhookHandler(verifier, func(context.Context, Event) error {
+		handled = true
+		return nil
+	}, WebhookHandlerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"ok":true}`))
+	request.Header.Set("X-Test-Signature", "signed")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError || handled {
+		t.Fatalf("status=%d handled=%v body=%q", response.Code, handled, response.Body.String())
 	}
 }
 
