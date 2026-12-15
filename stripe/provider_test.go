@@ -98,6 +98,42 @@ func TestVerifyWebhookNormalizesCheckoutAndKeepsRawDataOutOfJSON(t *testing.T) {
 	}
 }
 
+func TestVerifyWebhookNormalizesSubscriptionItemPriceMetadata(t *testing.T) {
+	provider, err := New(Config{APIKey: "sk_test_unit_test", WebhookSecret: testWebhookSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"id": "evt_subscription_test", "object": "event", "api_version": stripego.APIVersion,
+		"created": time.Now().Unix(), "livemode": false, "type": "customer.subscription.updated",
+		"data": map[string]any{"object": map[string]any{
+			"id": "sub_123", "object": "subscription", "customer": "cus_123", "status": "active",
+			"items": map[string]any{"object": "list", "data": []any{map[string]any{
+				"id": "si_123", "object": "subscription_item", "quantity": 1,
+				"price": map[string]any{
+					"id": "price_pro", "object": "price", "currency": "pln", "unit_amount": 32989,
+					"metadata": map[string]string{"plan_id": "PRO_2026", "billing_interval": "year"},
+				},
+			}}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: payload, Secret: testWebhookSecret})
+	event, err := provider.VerifyWebhook(payload, signed.Header)
+	if err != nil {
+		t.Fatalf("VerifyWebhook: %v", err)
+	}
+	if event.Subscription == nil || len(event.Subscription.Items) != 1 {
+		t.Fatalf("normalized subscription = %+v", event.Subscription)
+	}
+	metadata := event.Subscription.Items[0].Metadata
+	if metadata["plan_id"] != "PRO_2026" || metadata["billing_interval"] != "year" {
+		t.Fatalf("normalized item metadata = %v, want Stripe Price metadata", metadata)
+	}
+}
+
 func TestVerifyWebhookRejectsTamperedPayloadAndMissingSecret(t *testing.T) {
 	provider, err := New(Config{APIKey: "sk_test_unit_test", WebhookSecret: testWebhookSecret})
 	if err != nil {

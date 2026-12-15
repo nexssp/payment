@@ -168,6 +168,7 @@ func mapSubscription(subscription *stripego.Subscription) payments.Subscription 
 			normalized := payments.SubscriptionItem{ID: item.ID, Quantity: item.Quantity}
 			if item.Price != nil {
 				normalized.PriceID = item.Price.ID
+				normalized.Metadata = copyMetadata(item.Price.Metadata)
 				normalized.Currency = string(item.Price.Currency)
 				normalized.UnitAmountMinor = item.Price.UnitAmount
 				if item.Price.Recurring != nil {

@@ -176,8 +176,10 @@ type Invoice struct {
 }
 
 type SubscriptionItem struct {
-	ID                string
-	PriceID           string
+	ID      string
+	PriceID string
+	// Metadata contains the provider Price's metadata in normalized form.
+	Metadata          map[string]string
 	Currency          string
 	UnitAmountMinor   int64
 	Quantity          int64

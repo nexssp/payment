@@ -41,7 +41,13 @@ func TestGetSubscriptionExpandsDiscountsAndNormalizesUpgradeState(t *testing.T) 
 				"id": "in_latest", "object": "invoice", "status": "open",
 				"hosted_invoice_url": "https://invoice.example.test/in_latest",
 			},
-			"items": map[string]any{"object": "list", "data": []any{}},
+			"items": map[string]any{"object": "list", "data": []any{map[string]any{
+				"id": "si_1", "quantity": 1,
+				"price": map[string]any{
+					"id": "price_pro", "currency": "pln", "unit_amount": 32989,
+					"metadata": map[string]string{"plan_id": "PRO_2026", "billing_interval": "year"},
+				},
+			}}},
 		})
 	}))
 	defer server.Close()
@@ -66,6 +72,10 @@ func TestGetSubscriptionExpandsDiscountsAndNormalizesUpgradeState(t *testing.T) 
 	if subscription.LatestInvoice == nil || subscription.LatestInvoice.ID != "in_latest" ||
 		subscription.LatestInvoice.Status != "open" || subscription.LatestInvoice.HostedInvoiceURL != "https://invoice.example.test/in_latest" {
 		t.Fatalf("LatestInvoice = %+v", subscription.LatestInvoice)
+	}
+	if len(subscription.Items) != 1 || subscription.Items[0].Metadata["plan_id"] != "PRO_2026" ||
+		subscription.Items[0].Metadata["billing_interval"] != "year" {
+		t.Fatalf("subscription item metadata = %+v, want normalized Price metadata", subscription.Items)
 	}
 	for _, required := range []string{"items.data.price", "latest_invoice", "discounts"} {
 		if !hasExpansion(expansions, required) {
