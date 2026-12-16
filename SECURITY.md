@@ -5,6 +5,7 @@ This library moves money-related provider plumbing; the application remains the 
 ## Credentials and client data
 
 - Keep Stripe secret and webhook-signing keys in the deployment secret manager or host environment. Never place them in source, NFlow literals, client code, URLs, logs, telemetry, or exception messages.
+- `WebhookEndpoint.SigningSecret` is returned once for secure persistence. Its `fmt` and `slog` representations redact it, but JSON serialization intentionally retains it; never JSON-marshal the endpoint into logs or telemetry.
 - Use server-side `sk_` or restricted `rk_` keys. The Stripe adapter binds a key to each SDK client and does not set a global key.
 - Never treat browser-supplied amounts, Stripe Price IDs, customer IDs, tenant IDs, redirect URLs, or metadata as trusted. Authenticate the user, authorize the tenant, load a persisted quote/order, and use application-allowlisted redirect URLs before creating a session.
 - Use integer minor units for inline prices. Do not use floating-point amounts. Prefer server-owned provider Price IDs for products managed in Stripe.

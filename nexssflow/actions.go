@@ -14,7 +14,7 @@ import (
 	payments "github.com/nexssp/payment"
 )
 
-func paymentActions(provider payments.Provider, configurationErr error) []action.AnyAction {
+func paymentActions(provider payments.Provider, configurationErr error, webhookRegistry *payments.Registry) []action.AnyAction {
 	return []action.AnyAction{
 		action.New("payments.checkout_create", func(ctx context.Context, payload map[string]any) (map[string]any, error) {
 			capability, err := requireCapability[payments.CheckoutProvider](provider, configurationErr, "checkout")
@@ -68,6 +68,32 @@ func paymentActions(provider payments.Provider, configurationErr error) []action
 			}
 			return externalPayload(session), nil
 		}).Description("Capture an approved checkout using a provider-supported idempotent capture operation").Build(),
+		action.New("payments.webhook_endpoint_create", func(ctx context.Context, payload map[string]any) (map[string]any, error) {
+			providerName, ok := payload["provider"].(string)
+			if !ok || providerName == "" {
+				return nil, xerr.Validation("payments: provider is required for webhook endpoint creation", payments.ErrInvalidRequest)
+			}
+			capability, err := requireWebhookEndpointCapability(provider, webhookRegistry, configurationErr, providerName)
+			if err != nil {
+				return nil, err
+			}
+			request, err := decodeExternalRequest[payments.CreateWebhookEndpointRequest](payload["request"])
+			if err != nil {
+				return nil, err
+			}
+			endpoint, err := capability.CreateWebhookEndpoint(ctx, request)
+			if err != nil {
+				return nil, err
+			}
+			result := map[string]any{
+				"provider": capability.Name(), "id": endpoint.ID, "url": endpoint.URL,
+				"enabled_events": endpoint.EnabledEvents,
+			}
+			if endpoint.SigningSecret != "" {
+				result["signing_secret"] = flowsecret.New(endpoint.SigningSecret)
+			}
+			return result, nil
+		}).Description("Create a provider webhook endpoint; any signing secret is returned as a typed Secret").Build(),
 		action.New("payments.webhook_verify", func(_ context.Context, payload map[string]any) (map[string]any, error) {
 			capability, err := requireCapability[payments.WebhookVerifier](provider, configurationErr, "webhook verification")
 			if err != nil {
@@ -221,12 +247,31 @@ func paymentActions(provider payments.Provider, configurationErr error) []action
 	}
 }
 
+func requireWebhookEndpointCapability(provider payments.Provider, registry *payments.Registry, configurationErr error, providerName string) (payments.WebhookEndpointProvider, error) {
+	if configurationErr != nil {
+		return nil, configurationErr
+	}
+	selected := provider
+	if registry != nil {
+		var err error
+		selected, err = registry.Get(providerName)
+		if err != nil {
+			return nil, err
+		}
+	} else if isNilProvider(provider) {
+		return nil, payments.ErrNotConfigured
+	} else if provider.Name() != providerName {
+		return nil, xerr.BadRequest(fmt.Sprintf("payments: provider %q is not the configured provider %q", providerName, provider.Name()), payments.ErrUnsupported)
+	}
+	return requireCapability[payments.WebhookEndpointProvider](selected, nil, "webhook endpoint creation")
+}
+
 func requireCapability[T any](provider payments.Provider, configurationErr error, name string) (T, error) {
 	var zero T
 	if configurationErr != nil {
 		return zero, configurationErr
 	}
-	if provider == nil {
+	if isNilProvider(provider) {
 		return zero, payments.ErrNotConfigured
 	}
 	capability, ok := provider.(T)
@@ -234,6 +279,19 @@ func requireCapability[T any](provider payments.Provider, configurationErr error
 		return zero, xerr.BadRequest(fmt.Sprintf("payments: provider %q does not support %s", provider.Name(), name), payments.ErrUnsupported)
 	}
 	return capability, nil
+}
+
+func isNilProvider(provider payments.Provider) bool {
+	if provider == nil {
+		return true
+	}
+	value := reflect.ValueOf(provider)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return value.IsNil()
+	default:
+		return false
+	}
 }
 
 func decodeExternalRequest[T any](value any) (T, error) {

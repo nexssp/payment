@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"strings"
@@ -63,6 +64,13 @@ type WebhookVerifier interface {
 	VerifyWebhook(payload []byte, signature string) (Event, error)
 }
 
+// WebhookEndpointProvider creates provider-side webhook destinations. It is an
+// optional capability; the endpoint's verification material is provider-specific.
+type WebhookEndpointProvider interface {
+	Provider
+	CreateWebhookEndpoint(ctx context.Context, request CreateWebhookEndpointRequest) (WebhookEndpoint, error)
+}
+
 type SubscriptionProvider interface {
 	Provider
 	GetSubscription(ctx context.Context, id string) (Subscription, error)
@@ -80,6 +88,38 @@ type PriceProvider interface {
 type DiscountProvider interface {
 	Provider
 	CreateDiscount(ctx context.Context, request CreateDiscountRequest) (Discount, error)
+}
+
+type CreateWebhookEndpointRequest struct {
+	URL            string
+	EnabledEvents  []string
+	IdempotencyKey string
+}
+
+// WebhookEndpoint is the common result of provider-side endpoint creation.
+// Stripe returns SigningSecret once at creation; PayPal uses ID for later
+// signature verification and does not return a signing secret. The secret is
+// retained in JSON for persistence, so do not JSON-marshal this value into logs.
+type WebhookEndpoint struct {
+	ID            string
+	URL           string
+	EnabledEvents []string
+	SigningSecret string
+}
+
+// LogValue excludes the one-time signing secret from structured logs.
+func (endpoint WebhookEndpoint) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("id", endpoint.ID),
+		slog.String("url", endpoint.URL),
+		slog.Any("enabled_events", endpoint.EnabledEvents),
+		slog.String("signing_secret", "[REDACTED]"),
+	)
+}
+
+// Format prevents the signing secret from appearing in fmt output.
+func (endpoint WebhookEndpoint) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(state, "WebhookEndpoint{ID:%q, URL:%q, EnabledEvents:%q, SigningSecret:[REDACTED]}", endpoint.ID, endpoint.URL, endpoint.EnabledEvents)
 }
 
 // PaymentIntentProvider lists normalized payment intents for administrative or
@@ -516,6 +556,33 @@ func ValidateCreateDiscountRequest(request CreateDiscountRequest) error {
 		return err
 	}
 	return validateMetadata(request.Metadata)
+}
+
+func ValidateCreateWebhookEndpointRequest(request CreateWebhookEndpointRequest) error {
+	if err := validateRedirectURL(request.URL, "URL"); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(request.URL)
+	if err != nil || parsed.Fragment != "" || strings.Contains(request.URL, "#") || strings.Contains(request.URL, " ") {
+		return invalid("URL must not contain whitespace or a fragment")
+	}
+	if len(request.EnabledEvents) == 0 || len(request.EnabledEvents) > 500 {
+		return invalid("EnabledEvents must contain between 1 and 500 event names")
+	}
+	seen := make(map[string]struct{}, len(request.EnabledEvents))
+	for _, event := range request.EnabledEvents {
+		if event == "" || strings.TrimSpace(event) != event || strings.ContainsAny(event, " \t\r\n\x00") {
+			return invalid("EnabledEvents must contain non-empty event names without whitespace")
+		}
+		if event == "*" && len(request.EnabledEvents) != 1 || event != "*" && strings.Contains(event, "*") {
+			return invalid("the wildcard event must be selected by itself")
+		}
+		if _, exists := seen[event]; exists {
+			return invalid("EnabledEvents must not contain duplicate event names")
+		}
+		seen[event] = struct{}{}
+	}
+	return validateIdempotencyKey(request.IdempotencyKey)
 }
 
 func validCurrency(value string) bool {

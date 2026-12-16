@@ -42,41 +42,54 @@ func Bundle(options map[string]string) compiler.Bundle {
 	apiKeyEnv := optionOr(options, "api_key_env", defaultAPIKeyEnv)
 	webhookSecretEnv := optionOr(options, "webhook_secret_env", defaultWebhookEnv)
 	if !envNamePattern.MatchString(apiKeyEnv) || !envNamePattern.MatchString(webhookSecretEnv) {
-		return newBundle(nil, xerr.Validation("payments: environment variable names are invalid", payments.ErrInvalidRequest))
+		return newBundle(nil, xerr.Validation("payments: environment variable names are invalid", payments.ErrInvalidRequest), nil)
 	}
 	apiKey, ok := os.LookupEnv(apiKeyEnv)
 	if !ok || apiKey == "" {
-		return newBundle(nil, xerr.Unavailable("payments: set "+apiKeyEnv+" in the host environment", payments.ErrNotConfigured))
+		return newBundle(nil, xerr.Unavailable("payments: set "+apiKeyEnv+" in the host environment", payments.ErrNotConfigured), nil)
 	}
 	webhookSecret, _ := os.LookupEnv(webhookSecretEnv)
 	webhookTolerance, err := parseWebhookTolerance(optionOr(options, "webhook_tolerance", ""))
 	if err != nil {
-		return newBundle(nil, err)
+		return newBundle(nil, err, nil)
 	}
 	ignoreVersionMismatch, err := strconv.ParseBool(optionOr(options, "ignore_api_version_mismatch", "false"))
 	if err != nil {
-		return newBundle(nil, xerr.Validation("payments: ignore_api_version_mismatch must be true or false", payments.ErrInvalidRequest))
+		return newBundle(nil, xerr.Validation("payments: ignore_api_version_mismatch must be true or false", payments.ErrInvalidRequest), nil)
 	}
 	provider, err := stripeprovider.New(stripeprovider.Config{
 		APIKey: apiKey, WebhookSecret: webhookSecret,
 		WebhookTolerance: webhookTolerance, IgnoreAPIVersionMismatch: ignoreVersionMismatch,
 	})
 	if err != nil {
-		return newBundle(nil, err)
+		return newBundle(nil, err, nil)
 	}
-	return newBundle(provider, nil)
+	return newBundle(provider, nil, nil)
 }
 
 // NewBundle exposes the capabilities implemented by provider. It is the generic
 // extension point for host-configured Stripe, PayPal, or other providers.
 func NewBundle(provider payments.Provider) compiler.Bundle {
-	return newBundle(provider, nil)
+	return newBundle(provider, nil, nil)
 }
 
-func newBundle(provider payments.Provider, configurationErr error) compiler.Bundle {
+// NewBundleWithRegistry enables per-call provider routing for webhook endpoint
+// registration while keeping the named default provider for other actions.
+func NewBundleWithRegistry(registry *payments.Registry, defaultProviderName string) compiler.Bundle {
+	if registry == nil {
+		return newBundle(nil, xerr.Validation("payments: provider registry is required", payments.ErrNotConfigured), nil)
+	}
+	provider, err := registry.Get(defaultProviderName)
+	if err != nil {
+		return newBundle(nil, err, registry)
+	}
+	return newBundle(provider, nil, registry)
+}
+
+func newBundle(provider payments.Provider, configurationErr error, webhookRegistry *payments.Registry) compiler.Bundle {
 	return compiler.Bundle{
 		ID:              BundleID,
-		Libraries:       []action.Library{{Name: LibraryName, Actions: paymentActions(provider, configurationErr)}},
+		Libraries:       []action.Library{{Name: LibraryName, Actions: paymentActions(provider, configurationErr, webhookRegistry)}},
 		SourceModules:   modules,
 		ExportedModules: []string{PaymentsModule},
 		ArgSchemas: map[string][]compiler.ArgFieldSpec{

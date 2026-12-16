@@ -391,7 +391,11 @@ func orderPayload(request payments.CheckoutRequest) (createOrderRequest, int64, 
 }
 
 func (provider *Provider) apiRequest(ctx context.Context, operation, method, path, requestID string, body []byte, result any) error {
-	token, err := provider.oauthToken(ctx)
+	return provider.apiRequestWithScope(ctx, operation, method, path, requestID, "", body, result)
+}
+
+func (provider *Provider) apiRequestWithScope(ctx context.Context, operation, method, path, requestID, scope string, body []byte, result any) error {
+	token, err := provider.oauthTokenWithScope(ctx, scope)
 	if err != nil {
 		return err
 	}
@@ -403,7 +407,9 @@ func (provider *Provider) apiRequest(ctx context.Context, operation, method, pat
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Prefer", "return=representation")
-	request.Header.Set("PayPal-Request-Id", requestID)
+	if requestID != "" {
+		request.Header.Set("PayPal-Request-Id", requestID)
+	}
 	response, err := provider.httpClient.Do(request)
 	if err != nil {
 		return provider.providerError(operation, 0, "", err)
@@ -423,12 +429,22 @@ func (provider *Provider) apiRequest(ctx context.Context, operation, method, pat
 }
 
 func (provider *Provider) oauthToken(ctx context.Context) (string, error) {
-	provider.tokenMu.Lock()
-	defer provider.tokenMu.Unlock()
-	if provider.accessToken != "" && time.Until(provider.tokenExpiry) > tokenSkew {
-		return provider.accessToken, nil
+	return provider.oauthTokenWithScope(ctx, "")
+}
+
+func (provider *Provider) oauthTokenWithScope(ctx context.Context, scope string) (string, error) {
+	if scope == "" {
+		provider.tokenMu.Lock()
+		defer provider.tokenMu.Unlock()
+		if provider.accessToken != "" && time.Until(provider.tokenExpiry) > tokenSkew {
+			return provider.accessToken, nil
+		}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.apiURL+"/v1/oauth2/token", strings.NewReader("grant_type=client_credentials"))
+	form := url.Values{"grant_type": {"client_credentials"}}
+	if scope != "" {
+		form.Set("scope", scope)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.apiURL+"/v1/oauth2/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", xerr.Internal("payments: PayPal token request cannot be created")
 	}
@@ -451,9 +467,11 @@ func (provider *Provider) oauthToken(ctx context.Context) (string, error) {
 	if err := json.Unmarshal(payload, &token); err != nil || token.AccessToken == "" || token.ExpiresIn <= 0 {
 		return "", xerr.Internal("payments: PayPal returned an invalid access token")
 	}
-	provider.accessToken = token.AccessToken
-	provider.tokenExpiry = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
-	return provider.accessToken, nil
+	if scope == "" {
+		provider.accessToken = token.AccessToken
+		provider.tokenExpiry = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
+	}
+	return token.AccessToken, nil
 }
 
 func (provider *Provider) providerError(operation string, statusCode int, requestID string, cause error) error {

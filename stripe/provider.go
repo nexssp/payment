@@ -15,6 +15,7 @@ import (
 	"github.com/stripe/stripe-go/v81/paymentintent"
 	"github.com/stripe/stripe-go/v81/price"
 	"github.com/stripe/stripe-go/v81/subscription"
+	"github.com/stripe/stripe-go/v81/webhookendpoint"
 )
 
 const maxWebhookTolerance = 5 * time.Minute
@@ -37,6 +38,7 @@ type Provider struct {
 	webhookTolerance         time.Duration
 	ignoreAPIVersionMismatch bool
 	sessions                 session.Client
+	webhookEndpoints         webhookendpoint.Client
 	paymentIntents           paymentintent.Client
 	subscriptions            subscription.Client
 	prices                   price.Client
@@ -67,6 +69,7 @@ func New(config Config) (*Provider, error) {
 		webhookTolerance:         config.WebhookTolerance,
 		ignoreAPIVersionMismatch: config.IgnoreAPIVersionMismatch,
 		sessions:                 session.Client{B: backend, Key: apiKey},
+		webhookEndpoints:         webhookendpoint.Client{B: backend, Key: apiKey},
 		paymentIntents:           paymentintent.Client{B: backend, Key: apiKey},
 		subscriptions:            subscription.Client{B: backend, Key: apiKey},
 		prices:                   price.Client{B: backend, Key: apiKey},
@@ -133,10 +136,11 @@ func copyMetadata(source map[string]string) map[string]string {
 }
 
 var (
-	_ payments.CheckoutProvider      = (*Provider)(nil)
-	_ payments.WebhookVerifier       = (*Provider)(nil)
-	_ payments.SubscriptionProvider  = (*Provider)(nil)
-	_ payments.PaymentIntentProvider = (*Provider)(nil)
-	_ payments.PriceProvider         = (*Provider)(nil)
-	_ payments.DiscountProvider      = (*Provider)(nil)
+	_ payments.WebhookEndpointProvider = (*Provider)(nil)
+	_ payments.CheckoutProvider        = (*Provider)(nil)
+	_ payments.WebhookVerifier         = (*Provider)(nil)
+	_ payments.SubscriptionProvider    = (*Provider)(nil)
+	_ payments.PaymentIntentProvider   = (*Provider)(nil)
+	_ payments.PriceProvider           = (*Provider)(nil)
+	_ payments.DiscountProvider        = (*Provider)(nil)
 )

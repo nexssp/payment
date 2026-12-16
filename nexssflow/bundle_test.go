@@ -2,8 +2,10 @@ package nexssflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -64,6 +66,42 @@ func (provider *fakeWebhookProvider) VerifyWebhook(payload []byte, signature str
 	return payments.Event{Provider: "fake-webhook", ID: "evt_test", Type: "test.event"}, nil
 }
 
+type fakeWebhookEndpointProvider struct {
+	name          string
+	request       payments.CreateWebhookEndpointRequest
+	called        bool
+	signingSecret string
+}
+
+func (provider *fakeWebhookEndpointProvider) Name() string {
+	if provider.name != "" {
+		return provider.name
+	}
+	return "fake-webhook-endpoint"
+}
+func (provider *fakeWebhookEndpointProvider) CreateWebhookEndpoint(_ context.Context, request payments.CreateWebhookEndpointRequest) (payments.WebhookEndpoint, error) {
+	provider.request = request
+	provider.called = true
+	return payments.WebhookEndpoint{
+		ID: "endpoint_123", URL: request.URL,
+		EnabledEvents: append([]string(nil), request.EnabledEvents...), SigningSecret: provider.signingSecret,
+	}, nil
+}
+
+type fakeRoutedProvider struct {
+	name     string
+	checkout *fakeCheckoutProvider
+	endpoint *fakeWebhookEndpointProvider
+}
+
+func (provider *fakeRoutedProvider) Name() string { return provider.name }
+func (provider *fakeRoutedProvider) CreateCheckoutSession(ctx context.Context, request payments.CheckoutRequest) (payments.CheckoutSession, error) {
+	return provider.checkout.CreateCheckoutSession(ctx, request)
+}
+func (provider *fakeRoutedProvider) CreateWebhookEndpoint(ctx context.Context, request payments.CreateWebhookEndpointRequest) (payments.WebhookEndpoint, error) {
+	return provider.endpoint.CreateWebhookEndpoint(ctx, request)
+}
+
 type fakeSubscriptionProvider struct {
 	id           string
 	cancel       bool
@@ -118,16 +156,17 @@ func TestNewBundleHasTypedActionsAndValidModuleExport(t *testing.T) {
 		t.Fatalf("bundle identity or library = %#v", bundle)
 	}
 	want := map[string]bool{
-		"payments.checkout_create":     false,
-		"payments.checkout_capture":    false,
-		"payments.webhook_verify":      false,
-		"payments.subscription_get":    false,
-		"payments.subscription_list":   false,
-		"payments.subscription_update": false,
-		"payments.subscription_cancel": false,
-		"payments.price_create":        false,
-		"payments.price_get":           false,
-		"payments.discount_create":     false,
+		"payments.checkout_create":         false,
+		"payments.checkout_capture":        false,
+		"payments.webhook_endpoint_create": false,
+		"payments.webhook_verify":          false,
+		"payments.subscription_get":        false,
+		"payments.subscription_list":       false,
+		"payments.subscription_update":     false,
+		"payments.subscription_cancel":     false,
+		"payments.price_create":            false,
+		"payments.price_get":               false,
+		"payments.discount_create":         false,
 	}
 	for _, mounted := range bundle.Libraries[0].Actions {
 		name := mounted.Describe().Name
@@ -168,6 +207,7 @@ func TestNFlowCheckoutSchemasMatchGoRequestFields(t *testing.T) {
 		{schema: "PaymentsPaymentIntentOptions", goType: reflect.TypeFor[payments.PaymentIntentOptions]()},
 		{schema: "PaymentsSubscriptionOptions", goType: reflect.TypeFor[payments.SubscriptionOptions]()},
 		{schema: "PaymentsCheckoutRequest", goType: reflect.TypeFor[payments.CheckoutRequest](), excluded: map[string]struct{}{"CustomerEmail": {}}},
+		{schema: "PaymentsWebhookEndpointRequest", goType: reflect.TypeFor[payments.CreateWebhookEndpointRequest]()},
 	} {
 		actual, ok := nflowSchemaFields(string(source), testCase.schema)
 		if !ok {
@@ -179,6 +219,9 @@ func TestNFlowCheckoutSchemasMatchGoRequestFields(t *testing.T) {
 	}
 	if actual, ok := nflowSchemaFields(string(source), "PaymentsCheckoutWithEmailInput"); !ok || !reflect.DeepEqual(actual, map[string]struct{}{"request": {}, "customer_email": {}}) {
 		t.Errorf("PaymentsCheckoutWithEmailInput fields = %v, valid=%v", actual, ok)
+	}
+	if actual, ok := nflowSchemaFields(string(source), "PaymentsWebhookEndpointInput"); !ok || !reflect.DeepEqual(actual, map[string]struct{}{"provider": {}, "request": {}}) {
+		t.Errorf("PaymentsWebhookEndpointInput fields = %v, valid=%v", actual, ok)
 	}
 }
 
@@ -277,6 +320,102 @@ func TestCheckoutCaptureActionUsesInjectedProvider(t *testing.T) {
 	_, err = action.InvokeAny(context.Background(), capture, map[string]any{"id": "ORDER123"})
 	if !errors.Is(err, payments.ErrInvalidRequest) {
 		t.Fatalf("missing idempotency key error = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestWebhookEndpointCreateActionPreservesProviderIDAndRedactsTypedSecret(t *testing.T) {
+	provider := &fakeWebhookEndpointProvider{signingSecret: "whsec_once_only"}
+	create := findAction(t, NewBundle(provider).Libraries[0].Actions, "payments.webhook_endpoint_create")
+	result, err := action.InvokeAny(context.Background(), create, map[string]any{
+		"provider": provider.Name(),
+		"request": map[string]any{
+			"url":             "https://app.example.test/webhooks/payments",
+			"enabled_events":  []any{"invoice.paid", "payment_intent.succeeded"},
+			"idempotency_key": "webhook-setup-prod-v1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("invoke webhook endpoint action: %v", err)
+	}
+	response, ok := result.(map[string]any)
+	if !ok || response["provider"] != provider.Name() || response["id"] != "endpoint_123" || response["url"] != provider.request.URL {
+		t.Fatalf("webhook endpoint result = %#v", result)
+	}
+	if !provider.called || provider.request.IdempotencyKey != "webhook-setup-prod-v1" || !reflect.DeepEqual(provider.request.EnabledEvents, []string{"invoice.paid", "payment_intent.succeeded"}) {
+		t.Fatalf("webhook endpoint provider request = %#v, called=%v", provider.request, provider.called)
+	}
+	secret, ok := response["signing_secret"].(flowsecret.Value)
+	if !ok {
+		t.Fatalf("signing_secret type = %T, want typed Secret", response["signing_secret"])
+	}
+	if err := flowsecret.WithValue(secret, func(value []byte) error {
+		defer clear(value)
+		if string(value) != "whsec_once_only" {
+			t.Errorf("signing secret = %q", value)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read typed signing secret: %v", err)
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		t.Fatalf("marshal endpoint response: %v", err)
+	}
+	if strings.Contains(string(encoded), "whsec_once_only") {
+		t.Fatalf("endpoint response JSON exposed the signing secret: %s", encoded)
+	}
+}
+
+func TestWebhookEndpointActionRejectsTypedNilProvider(t *testing.T) {
+	var provider *fakeWebhookEndpointProvider
+	create := findAction(t, NewBundle(provider).Libraries[0].Actions, "payments.webhook_endpoint_create")
+	_, err := action.InvokeAny(context.Background(), create, map[string]any{"provider": "fake-webhook-endpoint"})
+	if !errors.Is(err, payments.ErrNotConfigured) {
+		t.Fatalf("typed-nil provider error = %v, want ErrNotConfigured", err)
+	}
+}
+
+func TestWebhookEndpointActionRoutesByRegistryAndKeepsDefaultForOtherActions(t *testing.T) {
+	defaultCheckout := &fakeCheckoutProvider{}
+	defaultEndpoint := &fakeWebhookEndpointProvider{name: "stripe"}
+	defaultProvider := &fakeRoutedProvider{name: "stripe", checkout: defaultCheckout, endpoint: defaultEndpoint}
+	selectedProvider := &fakeWebhookEndpointProvider{name: "paypal"}
+	registry, err := payments.NewRegistry(defaultProvider, selectedProvider)
+	if err != nil {
+		t.Fatalf("create provider registry: %v", err)
+	}
+	bundle := NewBundleWithRegistry(registry, "stripe")
+	create := findAction(t, bundle.Libraries[0].Actions, "payments.webhook_endpoint_create")
+	result, err := action.InvokeAny(context.Background(), create, map[string]any{
+		"provider": "paypal",
+		"request": map[string]any{
+			"url":             "https://app.example.test/webhooks/payments",
+			"enabled_events":  []any{"PAYMENT.CAPTURE.COMPLETED"},
+			"idempotency_key": "webhook-route-test-v1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("invoke routed webhook endpoint action: %v", err)
+	}
+	response, ok := result.(map[string]any)
+	if !ok || response["provider"] != "paypal" || !selectedProvider.called || defaultEndpoint.called {
+		t.Fatalf("routed result=%#v paypal_called=%v stripe_called=%v", result, selectedProvider.called, defaultEndpoint.called)
+	}
+	if _, exists := response["signing_secret"]; exists {
+		t.Fatalf("PayPal endpoint result included signing_secret: %#v", response)
+	}
+
+	checkout := findAction(t, bundle.Libraries[0].Actions, "payments.checkout_create")
+	request := payments.CheckoutRequest{
+		Mode: payments.CheckoutModePayment, SuccessURL: "https://app.example.test/success",
+		CancelURL: "https://app.example.test/cancel", IdempotencyKey: "checkout-default-test-v1",
+		LineItems: []payments.CheckoutLineItem{{PriceID: "price_trusted", Quantity: 1}},
+	}
+	if _, err := action.InvokeAny(context.Background(), checkout, map[string]any{"request": request}); err != nil {
+		t.Fatalf("invoke default-provider checkout action: %v", err)
+	}
+	if !defaultCheckout.called {
+		t.Fatal("non-webhook action did not use the configured default provider")
 	}
 }
 
@@ -580,6 +719,91 @@ billing.pipeline.payments_checkout_capture`
 	}
 	if !provider.called || provider.sessionID != "ORDER123" || provider.idempotencyKey != "capture-attempt-1" {
 		t.Fatalf("capture pipeline provider call = id:%q idempotency:%q called:%v", provider.sessionID, provider.idempotencyKey, provider.called)
+	}
+}
+
+func TestExportedWebhookEndpointPipelineRoutesSelectedProviderAndReturnsTypedSecret(t *testing.T) {
+	defaultEndpoint := &fakeWebhookEndpointProvider{name: "stripe"}
+	defaultProvider := &fakeRoutedProvider{name: "stripe", checkout: &fakeCheckoutProvider{}, endpoint: defaultEndpoint}
+	provider := &fakeWebhookEndpointProvider{name: "paypal"}
+	registry, err := payments.NewRegistry(defaultProvider, provider)
+	if err != nil {
+		t.Fatalf("create provider registry: %v", err)
+	}
+	bundle := NewBundleWithRegistry(registry, "stripe")
+	bundle.Alias = "payments"
+	config, err := runner.BuildConfig(append(native.Bundles(), bundle))
+	if err != nil {
+		t.Fatalf("BuildConfig: %v", err)
+	}
+	const source = `@include payments:nflows/payments.nflow AS billing
+	billing.pipeline.payments_webhook_endpoint_create`
+	execution, err := runner.Execute(context.Background(), config, source, "payments_webhook_endpoint_test.nflow", map[string]any{
+		"provider": "paypal",
+		"request": map[string]any{
+			"url":             "https://app.example.test/webhooks/payments",
+			"enabled_events":  []any{"invoice.paid"},
+			"idempotency_key": "webhook-setup-pipeline-v1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("runner.Execute webhook endpoint pipeline: %v", err)
+	}
+	response, ok := execution.Output.(map[string]any)
+	if !ok || response["id"] != "endpoint_123" || response["provider"] != "paypal" {
+		t.Fatalf("webhook endpoint pipeline output = %#v (%T)", execution.Output, execution.Output)
+	}
+	if _, exists := response["signing_secret"]; exists {
+		t.Fatalf("PayPal pipeline output included signing_secret: %#v", response)
+	}
+	encoded, err := json.Marshal(execution.Output)
+	if err != nil {
+		t.Fatalf("marshal webhook endpoint pipeline output: %v", err)
+	}
+	if strings.Contains(string(encoded), "whsec_once_only") {
+		t.Fatalf("webhook endpoint pipeline output exposed signing secret: %s", encoded)
+	}
+	if !provider.called || defaultEndpoint.called || provider.request.IdempotencyKey != "webhook-setup-pipeline-v1" {
+		t.Fatalf("selected provider request = %#v, paypal_called=%v stripe_called=%v", provider.request, provider.called, defaultEndpoint.called)
+	}
+}
+
+func TestWebhookEndpointExampleRoutesSelectedProvider(t *testing.T) {
+	defaultEndpoint := &fakeWebhookEndpointProvider{name: "stripe"}
+	defaultProvider := &fakeRoutedProvider{name: "stripe", checkout: &fakeCheckoutProvider{}, endpoint: defaultEndpoint}
+	provider := &fakeWebhookEndpointProvider{name: "paypal"}
+	registry, err := payments.NewRegistry(defaultProvider, provider)
+	if err != nil {
+		t.Fatalf("create provider registry: %v", err)
+	}
+	config, err := runner.BuildConfig(append(native.Bundles(), NewBundleWithRegistry(registry, "stripe")))
+	if err != nil {
+		t.Fatalf("BuildConfig: %v", err)
+	}
+	source, err := os.ReadFile("../examples/nflow-webhook-endpoint.nflow")
+	if err != nil {
+		t.Fatalf("read webhook endpoint example: %v", err)
+	}
+	execution, err := runner.Execute(context.Background(), config, string(source), "nflow-webhook-endpoint.nflow", map[string]any{
+		"provider": "paypal",
+		"request": map[string]any{
+			"url":             "https://app.example.test/webhooks/payments",
+			"enabled_events":  []any{"PAYMENT.CAPTURE.COMPLETED"},
+			"idempotency_key": "webhook-setup-example-v1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("runner.Execute webhook endpoint example: %v", err)
+	}
+	response, ok := execution.Output.(map[string]any)
+	if !ok || response["id"] != "endpoint_123" || response["provider"] != "paypal" {
+		t.Fatalf("webhook endpoint example output = %#v (%T)", execution.Output, execution.Output)
+	}
+	if _, exists := response["signing_secret"]; exists {
+		t.Fatalf("PayPal example output included signing_secret: %#v", response)
+	}
+	if !provider.called || defaultEndpoint.called || provider.request.EnabledEvents[0] != "PAYMENT.CAPTURE.COMPLETED" || provider.request.IdempotencyKey != "webhook-setup-example-v1" {
+		t.Fatalf("selected provider request = %#v, paypal_called=%v stripe_called=%v", provider.request, provider.called, defaultEndpoint.called)
 	}
 }
 

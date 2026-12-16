@@ -1,0 +1,5 @@
+# Run as a one-time provisioning workflow, not on every application start.
+# Register configured providers with nexssflow.NewBundleWithRegistry in the host.
+# Select the registered provider per invocation; event names are provider-specific.
+# Route Stripe's typed `signing_secret` to a Secret-aware sink; final output is redacted.
+payments.webhook_endpoint_create(provider: .provider, request: .request)

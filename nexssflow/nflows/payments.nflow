@@ -47,6 +47,17 @@
   signature! secret
 }
 
+@schema PaymentsWebhookEndpointRequest {
+  url! string
+  enabled_events! []string
+  idempotency_key! string
+}
+
+@schema PaymentsWebhookEndpointInput {
+  provider! string
+  request! PaymentsWebhookEndpointRequest
+}
+
 @schema PaymentsCancelInput {
   id! string
   cancel_at_period_end! bool
@@ -67,6 +78,11 @@
 # Call only after the buyer has approved a provider checkout that requires capture.
 @pipeline payments_checkout_capture(request: !PaymentsCheckoutCaptureInput)
   payments.checkout_capture(id: (request.id), idempotency_key: (request.idempotency_key))
+@end
+
+# Select a registered provider for this provisioning call; store any returned Secret securely.
+@pipeline payments_webhook_endpoint_create(endpoint: !PaymentsWebhookEndpointInput)
+  payments.webhook_endpoint_create(provider: (endpoint.provider), request: (endpoint.request))
 @end
 
 # The signature and payload arrive as typed Secret values and are redacted in traces.
